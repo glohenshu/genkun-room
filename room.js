@@ -231,7 +231,6 @@ async function build() {
   const gH = Math.max(1e-3, gbox.max.y - Math.max(0, gbox.min.y));
   gen.scale.setScalar(GEN_H / gH);
   gen.position.copy(P("spot_genkun"));
-  gen.rotation.y = -0.12;
   scene.add(gen);
   const genHit = [];
   gen.traverse((o) => o.isMesh && genHit.push(o));
@@ -275,6 +274,8 @@ async function build() {
   function playOnce(name) {
     const a = acts[name];
     if (!a || a === current) return;
+    walk.path = [];
+    heading.to = faceCam();
     a.reset();
     a.setLoop(THREE.LoopOnce, 1);
     a.clampWhenFinished = true;
@@ -291,6 +292,230 @@ async function build() {
   });
   const pokes = ["Wave", "Jump"];
   let pokeN = 0;
+
+  // ---- 机の上を歩く（押した所へ／しばらく放っておくと自分で）
+  // 机と物の位置は scripts/build_room.py と同じ（Blender の x, y を three の x, -z に）
+  const deskY = gen.position.y;
+  const DESK = { x0: -0.62, x1: 0.86, z0: -1.26, z1: -0.66 };
+  const AREA = { x0: -0.56, x1: 0.8, z0: -1.19, z1: -0.72 }; // 幻くんの足もとが机からはみ出さない範囲
+  const WANDER = { x0: -0.3, x1: 0.45, z0: -1.1, z1: -0.76 }; // ひとりで歩くのは、いつもの画面に入る所だけ
+  const OBST = [
+    [-0.42, -1.07, 0.21], // 本の山
+    [-0.13, -0.98, 0.105], // インク瓶
+    [0.565, -0.8, 0.12], // マグカップ
+    [0.6, -1.12, 0.135], // あかりの台
+  ];
+  const SPEED = 0.07; // 秒速 7cm
+  const clamp = THREE.MathUtils.clamp;
+  const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+  const inArea = (x, z) => x >= AREA.x0 && x <= AREA.x1 && z >= AREA.z0 && z <= AREA.z1;
+  const blocked = (x, z) => OBST.some(([ox, oz, r]) => Math.hypot(x - ox, z - oz) < r);
+  const walk = { path: [], idle: 0, next: 6 };
+  const camAt = P("cam");
+  function faceCam() {
+    return Math.atan2(camAt.x - gen.position.x, camAt.z - gen.position.z);
+  }
+  gen.rotation.y = faceCam(); // はじめは読者のほうを向く
+  const heading = { cur: gen.rotation.y, to: gen.rotation.y };
+
+  // 物の上を押されたら、その物の幻くん側のすぐ外へ
+  function free(x, z) {
+    x = clamp(x, AREA.x0, AREA.x1);
+    z = clamp(z, AREA.z0, AREA.z1);
+    const hit = OBST.find(([ox, oz, r]) => Math.hypot(x - ox, z - oz) < r);
+    if (!hit) return blocked(x, z) ? null : [x, z];
+    const [ox, oz, r] = hit;
+    const base = Math.atan2(gen.position.x - ox, gen.position.z - oz);
+    for (const da of [0, 0.5, -0.5, 1, -1, 1.6, -1.6, 2.3, -2.3, Math.PI]) {
+      const px = ox + Math.sin(base + da) * (r + 0.002);
+      const pz = oz + Math.cos(base + da) * (r + 0.002);
+      if (inArea(px, pz) && !blocked(px, pz)) return [px, pz];
+    }
+    return null;
+  }
+  // まっすぐ行けないときは、物の横を回る
+  function plan(a, b, depth = 0) {
+    for (const [ox, oz, r] of OBST) {
+      const sx = b[0] - a[0], sz = b[1] - a[1];
+      const t = clamp(((ox - a[0]) * sx + (oz - a[1]) * sz) / (sx * sx + sz * sz || 1e-9), 0, 1);
+      let nx = a[0] + sx * t - ox, nz = a[1] + sz * t - oz;
+      let d = Math.hypot(nx, nz);
+      if (d >= r || t <= 0 || t >= 1) continue;
+      if (depth > 2) return null;
+      if (d < 1e-4) [nx, nz, d] = [-sz, sx, Math.hypot(sx, sz)];
+      for (const side of [1, -1]) {
+        const w = [ox + (nx / d) * r * 1.25 * side, oz + (nz / d) * r * 1.25 * side];
+        if (!inArea(...w) || blocked(...w)) continue;
+        const p1 = plan(a, w, depth + 1), p2 = p1 && plan(w, b, depth + 1);
+        if (p2) return [...p1, ...p2];
+      }
+      return null;
+    }
+    return [b];
+  }
+  function walkTo(x, z) {
+    const to = free(x, z);
+    if (!to) return false;
+    const from = [gen.position.x, gen.position.z];
+    if (Math.hypot(to[0] - from[0], to[1] - from[1]) < 0.03) return false;
+    const path = plan(from, to);
+    if (!path) return false;
+    walk.path = path;
+    if (current !== acts.Walk && acts.Walk) {
+      acts.Walk.reset().play();
+      current.crossFadeTo(acts.Walk, 0.25, false);
+      current = acts.Walk;
+    }
+    return true;
+  }
+  function arrive() {
+    acts.Idle.reset().play();
+    current.crossFadeTo(acts.Idle, 0.3, false);
+    current = acts.Idle;
+    heading.to = faceCam();
+  }
+  function wander() {
+    for (let i = 0; i < 12; i++) {
+      const x = WANDER.x0 + Math.random() * (WANDER.x1 - WANDER.x0);
+      const z = WANDER.z0 + Math.random() * (WANDER.z1 - WANDER.z0);
+      if (Math.hypot(x - gen.position.x, z - gen.position.z) > 0.12 && walkTo(x, z)) return;
+    }
+  }
+  function stepWalk(dt) {
+    if (walk.path.length) {
+      const [tx, tz] = walk.path[0];
+      const dx = tx - gen.position.x, dz = tz - gen.position.z, d = Math.hypot(dx, dz);
+      heading.to = Math.atan2(dx, dz);
+      // 向きが大きく違う間は、その場で向きを変える
+      const v = SPEED * dt * clamp(1.5 - Math.abs(wrap(heading.to - heading.cur)) * 1.5, 0, 1);
+      if (d <= v) {
+        gen.position.x = tx;
+        gen.position.z = tz;
+        walk.path.shift();
+        if (!walk.path.length) arrive();
+      } else {
+        gen.position.x += (dx / d) * v;
+        gen.position.z += (dz / d) * v;
+      }
+    } else if (current === acts.Idle && !reduce) {
+      walk.idle += dt;
+      if (walk.idle > walk.next) {
+        walk.idle = 0;
+        walk.next = 7 + Math.random() * 8;
+        wander();
+      }
+    }
+    heading.cur += wrap(heading.to - heading.cur) * (1 - Math.exp(-dt * 7));
+    gen.rotation.y = heading.cur;
+    blob.position.x = gen.position.x;
+    blob.position.z = gen.position.z;
+    blob.rotation.z = heading.cur;
+    moonLight.target.position.copy(gen.position);
+  }
+  // 机の上のどこを押したか（机の面の高さで受ける）
+  function deskPoint() {
+    const o = ray.ray.origin, d = ray.ray.direction;
+    if (d.y >= -1e-4) return null;
+    const t = (deskY - o.y) / d.y;
+    const x = o.x + d.x * t, z = o.z + d.z * t;
+    return x > DESK.x0 && x < DESK.x1 && z > DESK.z0 && z < DESK.z1 ? [x, z] : null;
+  }
+
+  // ---- 目：キャラクターシートの基本の顔（幻くん20261202 の左）。歩く・手を振るときも同じ顔
+  // 値は [瞳の中心 x, y（目の骨の中）, 大きさの倍率]。部屋のカメラから見て、左右とも手本と同じ
+  // 「白目の左上（中心から横 -0.45・縦 +0.36。白目の半分の幅・高さを 1 として）、白目の幅の 0.48」になるよう測って決めた
+  const GAZE = { L: [-0.0345, 0.0449, 0.8465], R: [-0.0433, 0.0388, 1.0163] };
+  const ROLL = { L: 6.6, R: -6.2 }; // 白目の傾きの直し（度）。モデルのままだと、上が内側へ寄って見える
+  // 瞳はモデルのものを隠し、白目の面に貼りつく丸を描き直す（どこへ動かしても丸く見えるように）
+  const eyeRay = new THREE.Raycaster();
+  const RING = new THREE.RingGeometry(0, 1, 32, 3).attributes.position.array.slice(); // 単位円の点
+  // シートのインクブラック。白目より手前に描く
+  const pupilMat = new THREE.MeshBasicMaterial({ color: "#111111", polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
+  const eyes = ["L", "R"].map((k) => {
+    const pupil = gen.getObjectByName(`pupil_${k}`);
+    const white = gen.getObjectByName(`GEN_eye_${k}`);
+    const disc = gen.getObjectByName(`GEN_pupil_${k}`);
+    if (!pupil || !white || !disc) return null;
+    if (white.material) {
+      white.material = white.material.clone();
+      white.material.color.set("#FFFFFF");
+      white.material.emissive = new THREE.Color("#FFFFFF");
+      white.material.emissiveIntensity = 0.22;
+    }
+    // 白目を、読者から見てまっすぐ立つよう、見る向きを軸に回す（モデルのままだと斜めに見える）
+    const q0 = white.quaternion.clone();
+    gen.updateMatrixWorld(true);
+    const view = pupil.parent.worldToLocal(camAt.clone()).normalize();
+    // 白目の面の高さを、目の骨の中の格子に測っておく（白目を回したら測り直す）
+    const probe = new THREE.Mesh(white.geometry, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+    const N = 64;
+    const hz = new Float32Array((N + 1) * (N + 1));
+    const bb = new THREE.Box3();
+    const o = new THREE.Vector3(), down = new THREE.Vector3(0, 0, -1);
+    function setRoll(deg) {
+      white.quaternion.setFromAxisAngle(view, THREE.MathUtils.degToRad(deg)).multiply(q0);
+      probe.position.copy(white.position);
+      probe.quaternion.copy(white.quaternion);
+      probe.scale.copy(white.scale);
+      probe.updateMatrixWorld(true);
+      bb.setFromObject(probe, true);
+      hz.fill(bb.min.z);
+      for (let j = 0; j <= N; j++) {
+        for (let i = 0; i <= N; i++) {
+          o.set(bb.min.x + ((bb.max.x - bb.min.x) * i) / N, bb.min.y + ((bb.max.y - bb.min.y) * j) / N, bb.max.z + 1);
+          eyeRay.set(o, down);
+          const h = eyeRay.intersectObject(probe, false)[0];
+          if (h) hz[j * (N + 1) + i] = h.point.z;
+        }
+      }
+    }
+    setRoll(ROLL[k]);
+    const height = (x, y) => {
+      const fx = clamp(((x - bb.min.x) / (bb.max.x - bb.min.x)) * N, 0, N - 1e-4);
+      const fy = clamp(((y - bb.min.y) / (bb.max.y - bb.min.y)) * N, 0, N - 1e-4);
+      const i = Math.floor(fx), j = Math.floor(fy), u = fx - i, v = fy - j, w = N + 1;
+      const a = hz[j * w + i], b = hz[j * w + i + 1], c = hz[(j + 1) * w + i], d = hz[(j + 1) * w + i + 1];
+      return (a * (1 - u) + b * u) * (1 - v) + (c * (1 - u) + d * u) * v;
+    };
+    // Idle の最初のコマで、元の瞳の大きさ（目の骨の中）を測る
+    acts.Idle && mixer.setTime(0);
+    disc.updateMatrix();
+    const toEye = new THREE.Matrix4().compose(pupil.position, pupil.quaternion, pupil.scale).multiply(disc.matrix);
+    const box = new THREE.Box3();
+    const pa = disc.geometry.attributes.position;
+    for (let n = 0; n < pa.count; n++) box.expandByPoint(o.fromBufferAttribute(pa, n).applyMatrix4(toEye));
+    const r0 = (box.max.x - box.min.x + box.max.y - box.min.y) / 4;
+    disc.visible = false;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(RING.length), 3));
+    geo.setIndex(new THREE.RingGeometry(0, 1, 32, 3).index);
+    const dot = new THREE.Mesh(geo, pupilMat);
+    dot.frustumCulled = false;
+    pupil.parent.add(dot);
+    genHit.push(dot);
+    return { k, pupil, dot, height, r0, s0: pupil.scale.x, key: "", setRoll };
+  }).filter(Boolean);
+  function applyGaze() {
+    for (const e of eyes) {
+      const [gx, gy, gs = 1] = GAZE[e.k];
+      const b = e.pupil;
+      // 瞳の位置はどの動きでもシートの顔のまま。大きさの変化（びっくり等）だけ動きに合わせる
+      const x = gx;
+      const y = gy;
+      const r = e.r0 * gs * (b.scale.x / e.s0);
+      const key = `${x.toFixed(4)} ${y.toFixed(4)} ${r.toFixed(4)}`;
+      if (key === e.key) continue;
+      e.key = key;
+      const pos = e.dot.geometry.attributes.position;
+      const lift = 0.003;
+      for (let n = 0; n < pos.count; n++) {
+        const px = x + RING[n * 3] * r, py = y + RING[n * 3 + 1] * r;
+        pos.setXYZ(n, px, py, e.height(px, py) + lift);
+      }
+      pos.needsUpdate = true;
+      e.dot.geometry.computeBoundingSphere();
+    }
+  }
 
   // ---- あかりの点け消し
   const lamp = { on: 1, from: 1, to: 1, t0: 0 };
@@ -389,6 +614,7 @@ async function build() {
   }
 
   canvas.addEventListener("pointerdown", (ev) => {
+    walk.idle = 0;
     drag = { x: ev.clientX, y: ev.clientY, yaw: look.ty, pitch: look.tp, moved: false, id: ev.pointerId };
   });
   window.addEventListener("pointermove", (ev) => {
@@ -410,7 +636,8 @@ async function build() {
       return;
     }
     hover = pick(ev);
-    canvas.style.cursor = hover ? "pointer" : drag?.moved ? "grabbing" : "grab";
+    const onDesk = !hover && deskPoint();
+    canvas.style.cursor = hover || onDesk ? "pointer" : drag?.moved ? "grabbing" : "grab";
     showTip(hover, ev);
   });
   window.addEventListener("pointerup", (ev) => {
@@ -419,7 +646,6 @@ async function build() {
     drag = null;
     if (moved) return;
     const hit = pick(ev);
-    if (!hit) return;
     if (LINKS[hit]) {
       window.open(LINKS[hit].href, "_top");
     } else if (hit === "genkun") {
@@ -428,6 +654,9 @@ async function build() {
       playOnce("Swim");
     } else if (hit === "hit_lamp" || hit === "hit_shade") {
       toggleLamp();
+    } else {
+      const p = deskPoint();
+      if (p) walkTo(...p);
     }
   });
   canvas.addEventListener("pointercancel", () => (drag = null));
@@ -441,7 +670,7 @@ async function build() {
   const clock = new THREE.Clock();
   let lastClock = 0;
   // 調整用（コンソールから明るさを試す）
-  window.__room = { U, renderer, lampLight, moonLight, hemi, gen, camera, scene, render: () => renderer.render(scene, camera) };
+  window.__room = { U, renderer, lampLight, moonLight, hemi, gen, camera, scene, render: () => renderer.render(scene, camera), walkTo, GAZE, applyGaze, stepWalk, mixer, eyes, walk };
   resize();
   aim();
   setClock();
@@ -449,6 +678,7 @@ async function build() {
 
   if (STILL) {
     mixer.update(0.4);
+    applyGaze();
     renderer.render(scene, camera);
     const save = params.get("save");
     if (save) {
@@ -478,6 +708,8 @@ async function build() {
     look.pitch += (look.tp - look.pitch) * k;
     aim();
     mixer.update(dt);
+    applyGaze();
+    stepWalk(dt);
     renderer.render(scene, camera);
   });
 }
