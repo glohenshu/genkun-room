@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<title>幻くんの部屋</title>
+<link rel="stylesheet" href="room.css">
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.min.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div class="stage" id="stage">
+  <canvas id="gl" aria-label="幻くんの部屋"></canvas>
+  <div class="gate" id="gate">
+    <img class="still" id="still" alt="">
+    <button class="enter" id="enter" type="button">
+      <span class="fill" id="fill"></span>
+      <span class="label" id="enterLabel">部屋に入る</span>
+    </button>
+  </div>
+  <div class="tip" id="tip" hidden></div>
+</div>
+<script type="module" src="room.js"></script>
+</body>
+</html>

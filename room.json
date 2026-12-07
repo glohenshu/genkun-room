@@ -1,0 +1,27 @@
+{
+ "materials": {
+  "VC": {},
+  "FLOOR": {
+   "map": "tex/floor.avif"
+  },
+  "DESK": {
+   "map": "tex/desk.avif"
+  },
+  "RUG": {
+   "map": "tex/rug.avif"
+  },
+  "PAPER": {
+   "map": "tex/paper.avif"
+  }
+ },
+ "lightmaps": {
+  "lamp": {
+   "src": "lm_lamp.avif",
+   "scale": 18.6686
+  },
+  "sky": {
+   "src": "lm_sky.avif",
+   "scale": 10.1944
+  }
+ }
+}
