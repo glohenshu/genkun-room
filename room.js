@@ -3,6 +3,7 @@
 // ページでは「色 × (あかり × 点き具合 + 窓の光)」で塗る。幻くんだけはその場の光で照らす。
 // three.js は「部屋に入る」を押してから読む（記事を開いただけでは止め絵だけ）
 let THREE, GLTFLoader, RoomEnvironment;
+import { iris } from "./iris.js";
 
 const params = new URLSearchParams(location.search);
 const STILL = params.has("still"); // 止め絵を撮るとき：入口を出さず、1コマ描いて止まる
@@ -23,15 +24,6 @@ const enter = $("enter");
 const tip = $("tip");
 const fill = $("fill");
 const label = $("enterLabel");
-
-// ---- 止め絵（横長と縦長）
-const still = $("still");
-function pickStill() {
-  const r = stage.clientWidth / Math.max(1, stage.clientHeight);
-  still.src = r < 0.9 ? "still_tall.avif" : "still_wide.avif";
-}
-if (!STILL) pickStill();
-still.addEventListener("error", () => still.removeAttribute("src"));
 
 // ---- 読み込み
 let started = false;
@@ -76,8 +68,15 @@ async function start() {
     label.textContent = "表示できませんでした";
     return;
   }
-  gate?.classList.add("out");
-  setTimeout(() => gate?.remove(), 300);
+  if (STILL) return;
+  if (reduce) {
+    gate.classList.add("out");
+    setTimeout(() => gate.remove(), 300);
+    return;
+  }
+  label.textContent = "部屋に入る";
+  fill.style.width = "0";
+  await iris(stage, () => gate.remove());
 }
 
 async function build() {
@@ -569,7 +568,6 @@ async function build() {
     const vfov = 2 * Math.atan(Math.tan(hfov / 2) / camera.aspect);
     camera.fov = THREE.MathUtils.clamp((vfov * 180) / Math.PI, 30, 72);
     camera.updateProjectionMatrix();
-    if (!STILL) pickStill();
     need = true;
   }
   new ResizeObserver(resize).observe(stage);

@@ -11,14 +11,12 @@ body { font: 500 14px/1 system-ui, "Hiragino Sans", "Noto Sans JP", sans-serif; 
 #gl { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: pan-y; }
 
 .gate {
-  position: absolute; inset: 0; display: grid; place-items: end center;
-  padding-bottom: max(24px, 6%);
+  position: absolute; inset: 0; display: grid; place-items: center;
   background: var(--night1);
   transition: opacity 250ms ease-out;
 }
 .gate.out { opacity: 0; pointer-events: none; }
-.still { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-.still:not([src]) { visibility: hidden; }
+.iris { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 
 .enter {
   position: relative; overflow: hidden;
