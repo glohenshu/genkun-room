@@ -12,16 +12,27 @@
   },
   "PAPER": {
    "map": "tex/paper.avif"
+  },
+  "POSTER": {
+   "map": "tex/poster.avif",
+   "repeat": [
+    0.25,
+    1
+   ]
   }
  },
  "lightmaps": {
   "lamp": {
    "src": "lm_lamp.avif",
-   "scale": 18.6686
+   "scale": 15.3824
   },
   "sky": {
    "src": "lm_sky.avif",
-   "scale": 10.1944
+   "scale": 9.3745
+  },
+  "room": {
+   "src": "lm_room.avif",
+   "scale": 2.1201
   }
  }
 }

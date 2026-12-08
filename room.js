@@ -14,6 +14,7 @@ const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
 // 押すと GLO のページへ移るもの
 const LINKS = {
   hit_shelf: { href: "https://renaissance-media.jp/list/ranking", label: "人気記事ランキング" },
+  hit_door: { href: "https://renaissance-media.jp/", label: "トップページ" },
 };
 
 const $ = (id) => document.getElementById(id);
@@ -97,7 +98,7 @@ async function build() {
       return t;
     });
 
-  const [roomGltf, genGltf, lmLamp, lmSky, ...maps] = await Promise.all([
+  const [roomGltf, genGltf, lmLamp, lmSky, lmRoom, ...maps] = await Promise.all([
     gl.loadAsync("room.glb"),
     (async () => {
       manager.itemStart("g.bin");
@@ -109,6 +110,7 @@ async function build() {
     })(),
     tex(info.lightmaps.lamp.src, false),
     tex(info.lightmaps.sky.src, false),
+    tex(info.lightmaps.room.src, false),
     ...Object.entries(info.materials).filter(([, m]) => m.map).map(([name, m]) => tex(m.map, true).then((t) => [name, t])),
     tex("tex/sky.avif", true).then((t) => ["SKY", t]),
   ]);
@@ -125,7 +127,7 @@ async function build() {
   scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
   scene.environmentIntensity = 0.12;
 
-  for (const t of [lmLamp, lmSky]) {
+  for (const t of [lmLamp, lmSky, lmRoom]) {
     t.minFilter = THREE.LinearFilter;
     t.generateMipmaps = false;
   }
@@ -138,30 +140,37 @@ async function build() {
   const U = {
     lmLamp: { value: lmLamp },
     lmSky: { value: lmSky },
+    lmRoom: { value: lmRoom },
     sLamp: { value: info.lightmaps.lamp.scale },
     sSky: { value: info.lightmaps.sky.scale },
+    sRoom: { value: info.lightmaps.room.scale },
     wLamp: { value: 1 },
     wSky: { value: 0.05 },
+    wRoom: { value: 0 },
     skyTint: { value: new THREE.Color(0.62, 0.74, 1.0) },
     ambient: { value: new THREE.Color(0.004, 0.005, 0.009) },
   };
-  const bakedMat = (map) =>
+  // mapTx：模様の [横の倍率, 縦の倍率, 横のずれ, 縦のずれ]（ポスターは4通りの色を横に並べた1枚から1つを見せる）
+  // sat：色の濃さ。明るくすると色が抜けて見えるので、ポスターだけ少し濃くする
+  const SAT = { POSTER: 1.45 };
+  const bakedMat = (map, rep = [1, 1], sat = 1) =>
     new THREE.ShaderMaterial({
-      uniforms: { ...U, map: { value: map || null } },
+      uniforms: { ...U, map: { value: map || null }, mapTx: { value: new THREE.Vector4(rep[0], rep[1], 0, 0) }, sat: { value: sat } },
       defines: map ? { HAS_MAP: "" } : {},
       vertexShader: /* glsl */ `
         attribute vec2 lmUv;
         attribute vec4 vcol;
+        uniform vec4 mapTx;
         varying vec2 vUv;
         varying vec2 vLm;
         varying vec3 vCol;
         void main() {
-          vUv = uv; vLm = lmUv; vCol = vcol.rgb;
+          vUv = uv * mapTx.xy + mapTx.zw; vLm = lmUv; vCol = vcol.rgb;
           gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
         }`,
       fragmentShader: /* glsl */ `
-        uniform sampler2D lmLamp, lmSky, map;
-        uniform float sLamp, sSky, wLamp, wSky;
+        uniform sampler2D lmLamp, lmSky, lmRoom, map;
+        uniform float sLamp, sSky, sRoom, wLamp, wSky, wRoom, sat;
         uniform vec3 ambient, skyTint;
         varying vec2 vUv;
         varying vec2 vLm;
@@ -173,8 +182,11 @@ async function build() {
             alb *= texture2D(map, vUv).rgb;
           #endif
           vec3 L = dec(texture2D(lmLamp, vLm).rgb, sLamp) * wLamp
-                 + dec(texture2D(lmSky, vLm).rgb, sSky) * wSky * skyTint + ambient;
-          gl_FragColor = vec4(alb * L, 1.0);
+                 + dec(texture2D(lmSky, vLm).rgb, sSky) * wSky * skyTint
+                 + dec(texture2D(lmRoom, vLm).rgb, sRoom) * wRoom + ambient;
+          vec3 c = alb * L;
+          c = max(mix(vec3(dot(c, vec3(0.2126, 0.7152, 0.0722))), c, sat), 0.0);
+          gl_FragColor = vec4(c, 1.0);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
         }`,
@@ -194,7 +206,7 @@ async function build() {
     if (name in info.materials) {
       if (g.attributes.uv1) g.setAttribute("lmUv", g.attributes.uv1);
       if (g.attributes.color) g.setAttribute("vcol", g.attributes.color);
-      o.material = matCache[name] ||= bakedMat(mapBy[name]);
+      o.material = matCache[name] ||= bakedMat(mapBy[name], info.materials[name].repeat, SAT[name]);
     } else if (name === "SKY") {
       o.material = new THREE.MeshBasicMaterial({ map: mapBy.SKY });
     } else if (name === "BULB") {
@@ -264,6 +276,9 @@ async function build() {
   scene.add(moonLight, moonLight.target);
   const hemi = new THREE.HemisphereLight(0x304384, 0x3e332e, 0.25);
   scene.add(hemi);
+  const ceilLight = new THREE.PointLight(0xffe6c7, 0, 0, 2); // 天井の灯り（build_room.py の roomlight と同じ所）
+  ceilLight.position.set(0, 2.47, 0.1);
+  scene.add(ceilLight);
 
   // ---- 動き
   const mixer = new THREE.AnimationMixer(gen);
@@ -303,6 +318,7 @@ async function build() {
     [-0.13, -0.98, 0.105], // インク瓶
     [0.565, -0.8, 0.12], // マグカップ
     [0.6, -1.12, 0.135], // あかりの台
+    [0.36, -1.12, 0.1], // 目覚まし時計
   ];
   const SPEED = 0.07; // 秒速 7cm
   const clamp = THREE.MathUtils.clamp;
@@ -533,20 +549,43 @@ async function build() {
     lampLight.intensity = 0.55 * on;
     moonLight.intensity = 0.9 - 0.5 * on;
     bulb?.material.color.set("#FFE3A2").multiplyScalar(0.25 + 3.5 * on);
-    // 目が慣れる：あかりを消すと少し明るく見せる
-    renderer.toneMappingExposure = 1.9 - 0.8 * on;
+    // 目が慣れる：あかりを消すと少し明るく見せる。天井の灯りが点いているときは戻す
+    renderer.toneMappingExposure = (1.9 - 0.8 * on) * (1 - 0.5 * ceil.on);
   }
 
-  // ---- 時計（今の時刻）
-  function setClock() {
+  // ---- 天井の灯り（後ろの壁のスイッチ）
+  const ceil = { on: 0, from: 0, to: 0, t0: 0 };
+  function toggleCeil() {
+    ceil.from = ceil.on;
+    ceil.to = ceil.to > 0.5 ? 0 : 1;
+    ceil.t0 = performance.now();
+  }
+  function applyCeil(now) {
+    const k = reduce ? 1 : Math.min(1, (now - ceil.t0) / 250);
+    ceil.on = ceil.from + (ceil.to - ceil.from) * (1 - (1 - k) * (1 - k));
+    // 消えていても、後ろを向くとドアのすき間から入る程度の明かりで壁が見える
+    const back = (1 - Math.cos(look.yaw)) / 2;
+    U.wRoom.value = ROOM_W * (ceil.on + 0.025 * back * (1 - ceil.on));
+    ceilLight.intensity = 2.2 * ceil.on;
+    hemi.intensity = 0.25 + 0.35 * ceil.on;
+  }
+  const ROOM_W = 1;
+
+  // ---- 机の上の目覚まし時計（今の時刻）。押すと針がくるくる回って、今の時刻に戻る
+  const spin = { t0: -1e9 };
+  const SPIN_MS = 1400;
+  function setClock(now = performance.now()) {
     const d = new Date();
     const m = d.getMinutes() + d.getSeconds() / 60;
     const h = (d.getHours() % 12) + m / 60;
-    if (hands.clock_min) hands.clock_min.rotation.z = -(m / 60) * Math.PI * 2;
-    if (hands.clock_hour) hands.clock_hour.rotation.z = -(h / 12) * Math.PI * 2;
+    const k = Math.min(1, (now - spin.t0) / SPIN_MS);
+    const e = k < 1 ? 1 - (1 - k) ** 3 : 1; // ゆっくり止まる
+    const extra = k < 1 ? e * Math.PI * 2 : 0;
+    if (hands.clock_min) hands.clock_min.rotation.z = -(m / 60) * Math.PI * 2 - extra * 3;
+    if (hands.clock_hour) hands.clock_hour.rotation.z = -(h / 12) * Math.PI * 2 - extra;
   }
 
-  // ---- カメラ：決まった位置から首を振るだけ
+  // ---- カメラ：ぐるっと一周回せる。回すときは小さな輪の上を動き、後ろの壁も離れて見られる
   const camera = new THREE.PerspectiveCamera(36, 1, 0.02, 30);
   const camPos = P("cam");
   const camTarget = P("cam_target");
@@ -554,7 +593,9 @@ async function build() {
   const baseYaw = Math.atan2(baseDir.x, -baseDir.z);
   const basePitch = Math.asin(baseDir.y);
   const look = { yaw: 0, pitch: 0, ty: 0, tp: 0 };
-  const LIM = { yaw: 0.55, pitch: 0.18 };
+  const LIM = { pitch: 0.18 };
+  const ORBIT = 0.6; // カメラが回る輪の半径（m）
+  const pivot = camPos.clone().add(new THREE.Vector3(Math.sin(baseYaw), 0, -Math.cos(baseYaw)).multiplyScalar(ORBIT));
 
   function resize() {
     const w = STILL_SIZE ? +STILL_SIZE[1] : stage.clientWidth;
@@ -576,10 +617,12 @@ async function build() {
     const yaw = baseYaw + look.yaw;
     // 縦長の画面では少し上を向き、机の下の暗がりより窓と月を入れる
     const tilt = THREE.MathUtils.clamp((1 - camera.aspect) * 0.6, 0, 0.14);
-    const pitch = basePitch + tilt + look.pitch;
+    // 後ろを向くほど目線を上げる（机ではなく、壁のポスターとドアを入れる）
+    const back = (1 - Math.cos(look.yaw)) / 2;
+    const pitch = basePitch + tilt * (1 - back) + 0.2 * back + look.pitch;
     const dir = new THREE.Vector3(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch));
-    camera.position.copy(camPos);
-    camera.lookAt(camPos.clone().add(dir));
+    camera.position.copy(pivot).add(new THREE.Vector3(-Math.sin(yaw), 0, Math.cos(yaw)).multiplyScalar(ORBIT));
+    camera.lookAt(camera.position.clone().add(dir));
   }
 
   // ---- 操作：ドラッグで見回す、押すと反応
@@ -597,12 +640,20 @@ async function build() {
     if (g && (!h || g.distance <= h.distance + 0.02)) return "genkun";
     return h ? h.object.name : null;
   }
+  // 名前の吹き出し。指の下から外れたとき（部屋が動いた・記事をスクロールした）と、指が止まって少したったら消す
+  const TIP_MS = 2500;
+  let tipAt = null;
+  function hideTip() {
+    tip.hidden = true;
+    tipAt = null;
+  }
   function showTip(name, ev) {
     const link = LINKS[name];
     if (!link) {
-      tip.hidden = true;
+      hideTip();
       return;
     }
+    tipAt = { clientX: ev.clientX, clientY: ev.clientY, name, t: performance.now() };
     tip.textContent = link.label;
     tip.hidden = false;
     const r = stage.getBoundingClientRect();
@@ -622,15 +673,15 @@ async function build() {
       if (Math.abs(dx) + Math.abs(dy) > 5) drag.moved = true;
       if (drag.moved) {
         const s = 2.2 / stage.clientWidth;
-        // 部屋をつかんで動かす向き（右へドラッグすると左側が見える）
-        look.ty = THREE.MathUtils.clamp(drag.yaw - dx * s, -LIM.yaw, LIM.yaw);
+        // 部屋をつかんで動かす向き（右へドラッグすると左側が見える）。横は画面2枚分ほどで一周
+        look.ty = drag.yaw - dx * (3.4 / stage.clientWidth);
         if (ev.pointerType === "mouse") look.tp = THREE.MathUtils.clamp(drag.pitch + dy * s, -LIM.pitch, LIM.pitch);
-        tip.hidden = true;
+        hideTip();
         return;
       }
     }
     if (ev.pointerType !== "mouse" || ev.target !== canvas) {
-      tip.hidden = true;
+      hideTip();
       return;
     }
     hover = pick(ev);
@@ -645,6 +696,7 @@ async function build() {
     if (moved) return;
     const hit = pick(ev);
     if (LINKS[hit]) {
+      hideTip();
       window.open(LINKS[hit].href, "_top");
     } else if (hit === "genkun") {
       playOnce(pokes[pokeN++ % pokes.length]);
@@ -652,13 +704,137 @@ async function build() {
       playOnce("Swim");
     } else if (hit === "hit_lamp" || hit === "hit_shade") {
       toggleLamp();
+    } else if (hit === "hit_switch") {
+      toggleCeil();
+    } else if (hit === "hit_clock") {
+      spin.t0 = performance.now();
+      playOnce("Jump");
+    } else if (hit === "hit_mug") {
+      fx.steam();
+    } else if (hit === "hit_window") {
+      fx.star();
+    } else if (hit === "hit_bed") {
+      fx.zzz();
+    } else if (hit === "hit_poster") {
+      posterK = (posterK + 1) % 4;
+      if (matCache.POSTER) matCache.POSTER.uniforms.mapTx.value.z = posterK * 0.25;
     } else {
       const p = deskPoint();
       if (p) walkTo(...p);
     }
   });
   canvas.addEventListener("pointercancel", () => (drag = null));
-  canvas.addEventListener("pointerleave", () => (tip.hidden = true));
+  canvas.addEventListener("pointerleave", hideTip);
+  canvas.addEventListener("wheel", hideTip, { passive: true });
+  // 記事へ移って戻ったとき・ほかのタブへ移ったときに残さない
+  for (const t of ["blur", "pagehide", "pageshow"]) window.addEventListener(t, hideTip);
+  document.addEventListener("visibilitychange", hideTip);
+
+  // ---- 押したときの小さな演出（湯気・流れ星・寝息）
+  let posterK = 0;
+  const fx = (() => {
+    const list = [];
+    const canvasTex = (w, h, draw) => {
+      const c = document.createElement("canvas");
+      c.width = w;
+      c.height = h;
+      draw(c.getContext("2d"), w, h);
+      const t = new THREE.CanvasTexture(c);
+      t.colorSpace = THREE.SRGBColorSpace;
+      return t;
+    };
+    const puffTex = canvasTex(64, 64, (x) => {
+      const g = x.createRadialGradient(32, 32, 2, 32, 32, 32);
+      g.addColorStop(0, "rgba(255,255,255,0.9)");
+      g.addColorStop(1, "rgba(255,255,255,0)");
+      x.fillStyle = g;
+      x.fillRect(0, 0, 64, 64);
+    });
+    const zTex = canvasTex(64, 64, (x) => {
+      x.fillStyle = "#3A5BC7"; // indigo 11
+      x.font = "700 52px system-ui, sans-serif";
+      x.textAlign = "center";
+      x.textBaseline = "middle";
+      x.fillText("Z", 32, 34);
+    });
+    const starTex = canvasTex(256, 16, (x, w, h) => {
+      const g = x.createLinearGradient(0, 0, w, 0);
+      g.addColorStop(0, "rgba(255,255,255,0)");
+      g.addColorStop(0.85, "rgba(220,232,255,0.8)");
+      g.addColorStop(1, "rgba(255,255,255,1)");
+      x.fillStyle = g;
+      x.beginPath();
+      x.moveTo(0, h / 2);
+      x.lineTo(w - 4, h / 2 - 3);
+      x.arc(w - 4, h / 2, 3, -Math.PI / 2, Math.PI / 2);
+      x.closePath();
+      x.fill();
+    });
+    function add(o, life, update) {
+      scene.add(o);
+      list.push({ o, life, t: 0, update });
+    }
+    function sprite(tex, size, opacity) {
+      const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, opacity, toneMapped: false }));
+      s.scale.setScalar(size);
+      return s;
+    }
+    return {
+      steam() {
+        const at = P("spot_mug");
+        for (let i = 0; i < 6; i++) {
+          const s = sprite(puffTex, 0.04, 0);
+          const sway = Math.random() * 6;
+          add(s, 3, (k, o) => {
+            const t = Math.max(0, k * 3 - i * 0.25) / 1.6;
+            o.position.set(at.x + Math.sin(sway + t * 5) * 0.015, at.y + t * 0.2, at.z);
+            o.scale.setScalar(0.04 + t * 0.09);
+            o.material.opacity = t > 0 && t < 1 ? 0.8 * Math.sin(t * Math.PI) : 0;
+          });
+        }
+      },
+      zzz() {
+        const at = P("spot_pillow");
+        for (let i = 0; i < 3; i++) {
+          const s = sprite(zTex, 0.08, 0);
+          add(s, 3, (k, o) => {
+            const t = Math.max(0, k * 3 - i * 0.5) / 2;
+            o.position.set(at.x - t * 0.28, at.y + t * 0.3, at.z + Math.sin(t * 4 + i) * 0.03);
+            o.scale.setScalar(0.06 + t * 0.07);
+            o.material.opacity = t > 0 && t < 1 ? Math.min(1, Math.sin(t * Math.PI) * 1.6) : 0;
+          });
+        }
+      },
+      star() {
+        // 窓の外の空（build_room.py の sky の板の少し手前）を、左上から右下へ
+        const m = new THREE.Mesh(
+          new THREE.PlaneGeometry(0.9, 0.05),
+          new THREE.MeshBasicMaterial({ map: starTex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false }),
+        );
+        const a = new THREE.Vector3(-1.0 + Math.random() * 0.4, 1.72 + Math.random() * 0.08, -3.5);
+        const b = a.clone().add(new THREE.Vector3(1.6, -0.42, 0));
+        m.rotation.z = Math.atan2(b.y - a.y, b.x - a.x);
+        add(m, 0.9, (k, o) => {
+          o.position.lerpVectors(a, b, k);
+          o.material.opacity = Math.min(1, Math.sin(k * Math.PI) * 1.8);
+        });
+      },
+      step(dt) {
+        for (let i = list.length - 1; i >= 0; i--) {
+          const f = list[i];
+          f.t += dt;
+          const k = Math.min(1, f.t / f.life);
+          f.update(k, f.o);
+          if (k >= 1) {
+            scene.remove(f.o);
+            f.o.material.dispose();
+            if (!f.o.isSprite) f.o.geometry.dispose();
+            list.splice(i, 1);
+          }
+        }
+      },
+    };
+  })();
 
   // ---- 見えている間だけ描く
   let visible = true;
@@ -672,6 +848,7 @@ async function build() {
   resize();
   aim();
   setClock();
+  applyCeil(performance.now());
   applyLamp(performance.now());
 
   if (STILL) {
@@ -696,11 +873,12 @@ async function build() {
     const dt = Math.min(clock.getDelta(), 0.1);
     if (!visible || document.hidden) return;
     const now = performance.now();
-    if (now - lastClock > 1000) {
-      setClock();
+    if (now - lastClock > 1000 || now - spin.t0 < SPIN_MS + 100) {
+      setClock(now);
       lastClock = now;
     }
     applyLamp(now);
+    applyCeil(now);
     const k = reduce ? 1 : 1 - Math.exp(-dt * 10);
     look.yaw += (look.ty - look.yaw) * k;
     look.pitch += (look.tp - look.pitch) * k;
@@ -708,6 +886,8 @@ async function build() {
     mixer.update(dt);
     applyGaze();
     stepWalk(dt);
+    fx.step(dt);
+    if (tipAt && (now - tipAt.t > TIP_MS || pick(tipAt) !== tipAt.name)) hideTip();
     renderer.render(scene, camera);
   });
 }
